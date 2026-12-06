@@ -1,14 +1,24 @@
-name: particle_flowers
-description: Interactive particle flowers, written in pure Dart.
-publish_to: none
-version: 1.0.0+1
-
-environment:
-  sdk: '>=3.3.0 <4.0.0'
-
-dependencies:
-  flutter:
-    sdk: flutter
-
-flutter:
-  uses-material-design: true
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Add Android platform files
+        run: |
+          flutter create /tmp/scaffold --platforms=android --project-name particle_flowers --org dev.noobie
+          cp -r /tmp/scaffold/android ./android
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: particle-flowers-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
