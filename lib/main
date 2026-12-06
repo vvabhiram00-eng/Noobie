@@ -1,0 +1,195 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'particles.dart';
+import 'shapes.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  runApp(const FlowersApp());
+}
+
+class FlowersApp extends StatelessWidget {
+  const FlowersApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'Particle Flowers',
+        theme: ThemeData.dark(useMaterial3: true).copyWith(scaffoldBackgroundColor: const Color(0xFF040008)),
+        home: const FlowerPage(),
+      );
+}
+
+class FlowerPage extends StatefulWidget {
+  const FlowerPage({super.key});
+  @override
+  State<FlowerPage> createState() => _FlowerPageState();
+}
+
+class _FlowerPageState extends State<FlowerPage> with SingleTickerProviderStateMixin {
+  late final List<Shape> _shapes = List.generate(kNames.length, buildShape);
+  late final Field _field = Field(_shapes[0]);
+  late final Ticker _ticker;
+  Duration _last = Duration.zero;
+  double _idle = 0; // seconds since last touch; negative = extra pause after touch
+  int _sel = 0;
+  bool _reduce = false;
+  Timer? _hold;
+  Offset? _down;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick)..start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduce = MediaQuery.of(context).disableAnimations;
+    _field.autoVel = _reduce ? 0 : .18;
+  }
+
+  void _tick(Duration d) {
+    final dt = (d - _last).inMicroseconds / 1e6;
+    _last = d;
+    _field.update(dt);
+    _idle += dt;
+    if (_idle > 6 && !_reduce) _select((_sel + 1) % kNames.length);
+  }
+
+  void _select(int i, {bool user = false}) {
+    _idle = user ? -6 : 0;
+    _field.setTarget(_shapes[i], kick: !_reduce);
+    setState(() => _sel = i);
+  }
+
+  void _end() {
+    _hold?.cancel();
+    _field..dragging = false..ptr = null..blowTarget = 0;
+  }
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    _ticker.dispose();
+    _field.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Stack(children: [
+        Positioned.fill(
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            // Respond on touch-down; the content then follows the finger 1:1.
+            onPointerDown: (e) {
+              _idle = -6;
+              _down = e.localPosition;
+              _field..dragging = true..ptr = e.localPosition;
+              _hold = Timer(const Duration(milliseconds: 350), () {
+                _field.blowTarget = 1;
+                HapticFeedback.mediumImpact();
+              });
+            },
+            onPointerMove: (e) {
+              _idle = -6;
+              _field.ptr = e.localPosition;
+              if (_down != null && (e.localPosition - _down!).distance > 8) _hold?.cancel();
+              final dyaw = e.delta.dx * .01;
+              _field.yaw += dyaw;
+              _field.yawVel = (_field.yawVel * .6 + dyaw * 60 * .4).clamp(-6.0, 6.0).toDouble();
+            },
+            onPointerUp: (_) => _end(),
+            onPointerCancel: (_) => _end(),
+            child: RepaintBoundary(child: CustomPaint(painter: FieldPainter(_field), size: Size.infinite)),
+          ),
+        ),
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 18),
+              child: Text(kNames[_sel].toUpperCase(),
+                  style: const TextStyle(fontSize: 13, letterSpacing: 4, color: Color(0xCCF3E9FF), fontWeight: FontWeight.w300)),
+            ),
+          ),
+        ),
+        SafeArea(
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(28),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(.08),
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(color: Colors.white.withOpacity(.14)),
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        for (var i = 0; i < kNames.length; i++)
+                          _Chip(kNames[i], i == _sel, () {
+                            HapticFeedback.selectionClick();
+                            _select(i, user: true);
+                          }),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Selects on touch-down (no waiting for release) and scales down while pressed.
+class _Chip extends StatefulWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _Chip(this.label, this.selected, this.onTap);
+  @override
+  State<_Chip> createState() => _ChipState();
+}
+
+class _ChipState extends State<_Chip> {
+  bool _pressed = false;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTapDown: (_) { setState(() => _pressed = true); widget.onTap(); },
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
+        child: AnimatedScale(
+          scale: _pressed ? .95 : 1,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: widget.selected ? Colors.white.withOpacity(.2) : Colors.transparent,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Text(widget.label,
+                style: TextStyle(fontSize: 14, color: Colors.white.withOpacity(widget.selected ? 1 : .65))),
+          ),
+        ),
+      );
+}
